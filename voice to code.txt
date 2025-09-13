@@ -1,0 +1,160 @@
+import os
+from flask import Flask, request, jsonify, send_from_directory
+from dotenv import load_dotenv
+import openai
+from werkzeug.utils import secure_filename
+
+# If using OpenAI’s Whisper API
+# Using OpenAI’s latest speech‑to‑text and code generation
+
+load_dotenv()
+openai.api_key = os.getenv("OPENAI_API_KEY")
+
+app = Flask(_name_)
+
+UPLOAD_FOLDER = "uploads"
+ALLOWED_EXTENSIONS = {"wav", "mp3", "m4a", "ogg"}  # adjust as needed
+app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
+
+if not os.path.exists(UPLOAD_FOLDER):
+    os.makedirs(UPLOAD_FOLDER)
+
+def allowed_file(filename):
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+@app.route("/")
+def index():
+    return send_from_directory("static", "index.html")
+
+@app.route("/record", methods=["POST"])
+def record():
+    """
+    Receive audio file from client, process speech-to-text,
+    send text plus prompt to openai to generate code, return code.
+    """
+    if "file" not in request.files:
+        return jsonify({"error": "no file part"}), 400
+    file = request.files["file"]
+    if file.filename == "":
+        return jsonify({"error": "no selected file"}), 400
+    if file and allowed_file(file.filename):
+        filename = secure_filename(file.filename)
+        filepath = os.path.join(app.config["UPLOAD_FOLDER"], filename)
+        file.save(filepath)
+
+        # 1. Speech-to-text
+        # Using OpenAI Whisper API
+        try:
+            # Example: using openai.Audio.transcribe
+            transcription_resp = openai.Audio.transcribe(
+                model="whisper-1",
+                file=open(filepath, "rb")
+            )
+            text_command = transcription_resp["text"]
+        except Exception as e:
+            return jsonify({"error": "transcription failed", "details": str(e)}), 500
+
+        # 2. Generate code from text_command
+        # You might want to send some system prompt instructing code generation
+        prompt = f"You are an assistant that writes code based on voice commands. " \
+                 f"User said: \"{text_command}\". " \
+                 "Please generate code snippet in Python. " \
+                 "Only output the code, no extra explanation."
+
+        try:
+            code_resp = openai.ChatCompletion.create(
+                model="gpt-3.5-turbo",
+                messages=[
+                    {"role": "system", "content": "You generate code from user commands."},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.0,
+                max_tokens=300
+            )
+            code_output = code_resp.choices[0].message.content.strip()
+        except Exception as e:
+            return jsonify({"error": "code generation failed", "details": str(e)}), 500
+
+        # Optionally delete the uploaded file
+        try:
+            os.remove(filepath)
+        except:
+            pass
+
+        return jsonify({
+            "text_command": text_command,
+            "code": code_output
+        })
+    else:
+        return jsonify({"error": "file type not allowed"}), 400
+
+if _name_ == "_main_":
+    app.run(debug=True, port=5000)
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Voice to Code Assistant</title>
+</head>
+<body>
+  <h1>Voice-to-Code AI Assistant</h1>
+  <button id="start-btn">Start Recording</button>
+  <button id="stop-btn" disabled>Stop</button>
+  <p id="status">Idle</p>
+  <pre id="command-text"></pre>
+  <pre id="code-output"></pre>
+
+  <script src="script.js"></script>
+</body>
+</html>
+// This is basic. Using MediaRecorder API
+let mediaRecorder;
+let audioChunks = [];
+
+const startBtn = document.getElementById("start-btn");
+const stopBtn = document.getElementById("stop-btn");
+const statusP = document.getElementById("status");
+const commandText = document.getElementById("command-text");
+const codeOutput = document.getElementById("code-output");
+
+startBtn.addEventListener("click", async () => {
+  statusP.textContent = "Recording...";
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  audioChunks = [];
+
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  mediaRecorder = new MediaRecorder(stream);
+
+  mediaRecorder.ondataavailable = (event) => {
+    audioChunks.push(event.data);
+  };
+
+  mediaRecorder.onstop = async () => {
+    statusP.textContent = "Processing...";
+    const audioBlob = new Blob(audioChunks, { type: "audio/webm" });
+    const formData = new FormData();
+    formData.append("file", audioBlob, "input.webm");
+
+    const resp = await fetch("/record", {
+      method: "POST",
+      body: formData
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      commandText.textContent = "You said: " + data.text_command;
+      codeOutput.textContent = data.code;
+      statusP.textContent = "Done.";
+    } else {
+      statusP.textContent = "Error: " + (data.error || "unknown");
+    }
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  };
+
+  mediaRecorder.start();
+});
+
+stopBtn.addEventListener("click", () => {
+  mediaRecorder.stop();
+  statusP.textContent = "Stopping...";
+});
